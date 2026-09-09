@@ -25,7 +25,7 @@ Il runtime è un solo container `node:24-alpine` (Dockerfile 2 stage, porta 3000
 | `c1d9d1f` fix: package.json in runtime image | 2026-09-02 | Crash a boot in prod (`package.json` mancante nel layer runtime) → copia nell'immagine |
 | `6158077` docs: web server endpoints | 2026-09-03 | Sezione "Web server" nel README |
 | `795327e` feat: GPS + opacità overlay | 2026-09-03 | Geolocalizzazione (auto al load + bottone, marker pulsante); overlay con alpha proporzionale all'intensità; README aggiornato |
-| `—` (in corso) | 2026-09-03 | Descrizione in italiano, celle convettive (layer mappa), notifiche Telegram+Email, timeline 4h, deep linking |
+| `fcd6326` feat: descrizioni in italiano, celle convettive, notifiche Telegram+Email | 2026-09-03 | Descrizioni italiane, celle convettive (layer mappa), notifiche Telegram+Email, timeline 4h, deep linking, CLI notify
 
 ## Architettura
 
@@ -104,15 +104,52 @@ Mappa Leaflet Italia + OSM, chip prodotti POH/VIL/ETM/VMI con legenda a soglie, 
 ## Verifiche eseguite (tutte live)
 
 - **Build**: `npx tsc` clean; regressione CLI `hail --comune` integra in ~2 s (cache attivo).
-- **Locale (browser)**: overlay dipinto, chip, tap su tempesta reale → pannello completo (POH 61%, VMI 54 dBZ, avvisi, allerta), nowcast 6 orizzonti con vettore di spostamento, ricerca comune, click in mare → degrado pulito.
+- **Locale (browser)**: overlay dipinto, chip, tap su tempesta reale → pannello completo (POH 61%, VMI 54 dBZ, avvisi, allerta), nowcast 24 orizzonti con vettore di spostamento, ricerca comune, click in mare → degrado pulito.
 - **GPS (browser, mock)**: recentering al punto mockato + marker pulsante + pannello del comune reverse-geocodificato, su locale e su **produzione**; rifiuto GPS → nessun crash, nessun messaggio.
 - **Overlay alpha (produzione)**: frame VIL quieto → 0 pixel opachi (prima: velo giallo solido su tutta l'area); render sintetico con valori noti → alfa esatti dalla formula (VIL 5→27, 20→76, 40→128, 50→152, 100→255).
+- **Deep link**: `/?lat=&lon=&radius=` → mappa centra e apre previsione (testato con coordinate reali).
+- **CLI notify --dry-run**: messaggio generato con descrizione, icone, metriche e link deep-link; stato su stderr, testo su stdout.
 
 ## Note operative
 
 1. Repo **pubblico** (scelta per il deploy: API-based deploy dei repo privati richiedeva il wiring del GitHub App su Coolify). Nessun segreto nel repo; se in futuro serve privacy, creare un repo privato + GitHub App su Coolify e replicare l'app.
 2. Coolify segnala lo stato app come `running:unknown` (nessun container healthcheck esposto dall'immagine; l'endpoint `/health` funziona comunque e il deploy si verifica lì): `https://grandina.dotmark.it/health` con `uptimeSec` in calo = container nuovo attivo.
 3. `radar_animations/` + `create_radar_anim.py`: artefatti demo (Python/matplotlib), esclusi da Docker e da git (`.gitignore`).
+
+## Notifiche
+
+Le notifiche (CLI `grandina notify`) inviano un messaggio con:
+
+- **Testo**: descrizione in italiano, icone rischio, metriche radar, spostamento celle
+- **Link deep**: `https://grandina.dotmark.it/?lat=&lon=&radius=` → la web app centra e apre la previsione
+- **Canali**: Telegram (Bot API HTML) e/o Email (SMTP con nodemailer)
+- **Soglia minima**: il messaggio viene inviato solo se `RISK_ORDER[risk] >= RISK_ORDER[min-risk]` (default `medium`)
+
+Esempio di cron job (es. ogni 30 min su Coolify):
+
+```bash
+node dist/cli.js notify --comune Milano --min-risk high --channels telegram --dry-run
+```
+
+Per produrre il messaggio completo su stdout (senza invio):
+
+```bash
+node dist/cli.js notify --comune Milano --dry-run 2>/dev/null
+```
+
+### Variabili d'ambiente
+
+| Variabile | Descrizione |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | Token bot Telegram (richiesto per canale Telegram) |
+| `TELEGRAM_CHAT_ID` | ID chat/gruppo Telegram |
+| `SMTP_HOST` | Host server SMTP |
+| `SMTP_PORT` | Porta (default 587) |
+| `SMTP_USER` | Utente SMTP |
+| `SMTP_PASS` | Password SMTP |
+| `EMAIL_FROM` | Mittente (default: SMTP_USER) |
+| `EMAIL_TO` | Destinatari, virgola |
+| `GRANDINA_BASE_URL` | URL base per il link nelle notifiche (default: https://grandina.dotmark.it) |
 
 ## Possibili prossimi passi (non richiesti)
 
