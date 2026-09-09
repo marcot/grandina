@@ -10,6 +10,8 @@ import {
 } from './predictor.js';
 import { geocodeComune } from './radar-api.js';
 import { formatHailText } from './format.js';
+import { runNotify } from './notify.js';
+import type { RiskLevel } from './types.js';
 
 const args = process.argv.slice(2);
 
@@ -67,6 +69,9 @@ async function run() {
     case 'forecast':
       await runForecast(rest);
       break;
+    case 'notify':
+      await runNotifyCmd(rest);
+      break;
     default:
       printUsage();
   }
@@ -116,6 +121,7 @@ async function runHail(rawArgs: string[]) {
     prediction: {
       risk: prediction.risk,
       confidence: Math.round(prediction.confidence * 100) / 100,
+      description: prediction.description,
       poH: prediction.poH,
       vil: prediction.vil,
       etm: prediction.etm,
@@ -142,6 +148,7 @@ async function runHail(rawArgs: string[]) {
     console.log(formatHailText({
       risk: prediction.risk,
       confidence: prediction.confidence,
+      description: prediction.description,
       poH: prediction.poH,
       vil: prediction.vil,
       etm: prediction.etm,
@@ -224,6 +231,7 @@ async function runForecast(rawArgs: string[]) {
   const output = {
     center: { lat, lon, radiusKm: radius },
     baseRisk: result.baseRisk,
+    description: result.description,
     displacement: result.displacement,
     forecasts: result.forecasts,
     warnings: result.warnings,
@@ -242,14 +250,100 @@ Usage:
   grandina hail --comune COMUNE [--radius KM]
   grandina alert --comune COMUNE
   grandina forecast --lat LAT --lon LON [--radius KM] [--hours H]
+  grandina notify --comune COMUNE [--radius KM] [--min-risk R]
+  grandina notify --lat LAT --lon LON [--radius KM] [--min-risk R]
 
 Options:
   --lat LAT          Latitude of the point to query
-  --hours H          Forecast horizon in hours (default: 1, max: 2)
+  --hours H          Forecast horizon in hours (default: 1, max: 4)
   --lon LON          Longitude of the point to query
   --comune COMUNE   Italian comune name (auto-queries AllertaMeteo)
   --radius KM        Analysis radius in km (default: 10)
-  --format FORMAT    Output format: json (default), text`);
+  --format FORMAT    Output format: json (default), text
+  --min-risk R       notify: send only if risk >= R (low/medium/high/extreme, def. medium)
+  --channels CH      notify: telegram,email (def. tutti i canali configurati)
+  --no-nowcast       notify: non allegare la previsione 0-60 min
+  --dry-run          notify: stampa il messaggio senza inviarlo
+  --base-url URL     notify: base URL della web app nel link (def. https://grandina.dotmark.it)`);
+}
+
+async function runNotifyCmd(rawArgs: string[]) {
+  const opts = parseArgs(rawArgs);
+  const comune = opts.get('comune') || '';
+  const latStr = opts.get('lat') || '';
+  const lonStr = opts.get('lon') || '';
+  const radius = parseFloat(opts.get('radius') || '10') || 10;
+  const minRiskRaw = (opts.get('min-risk') || 'medium').toLowerCase();
+  const minRisk = (['low', 'medium', 'high', 'extreme'].includes(minRiskRaw) ? minRiskRaw : 'medium') as RiskLevel;
+  const channelsRaw = opts.get('channels') || '';
+  const channels = channelsRaw
+    ? channelsRaw.split(',').map((s) => s.trim()).filter((s): s is 'telegram' | 'email' => s === 'telegram' || s === 'email')
+    : undefined;
+  const dryRun = opts.has('dry-run');
+  const withNowcast = !opts.has('no-nowcast');
+  const baseUrl = opts.get('base-url') || undefined;
+
+  let lat = 0;
+  let lon = 0;
+  let comuneName: string | null = null;
+
+  if (comune) {
+    const geo = await geocodeComune(comune);
+    if (!geo) {
+      console.error(`Error: comune "${comune}" not found`);
+      process.exit(1);
+    }
+    [lat, lon] = geo;
+    comuneName = comune;
+  } else if (latStr && lonStr) {
+    lat = parseFloat(latStr);
+    lon = parseFloat(lonStr);
+    if (isNaN(lat) || isNaN(lon)) {
+      console.error('Error: --lat and --lon must be valid numbers');
+      process.exit(1);
+    }
+  } else {
+    console.error('Error: provide --lat --lon or --comune');
+    process.exit(1);
+  }
+
+  console.error(`Notify check for (${lat.toFixed(4)}, ${lon.toFixed(4)}), radius ${radius} km, soglia ${minRisk}${dryRun ? ' [dry-run]' : ''}`);
+
+  const zone = await hailPredictZone(lat, lon, radius, 1, comuneName);
+
+  let alert = null;
+  if (comuneName) {
+    try {
+      alert = await alertForComune(comuneName);
+    } catch { /* allerta opzionale */ }
+  }
+
+  let nowcast = null;
+  if (withNowcast) {
+    try {
+      nowcast = await nowcastPredict(lat, lon, radius, [10, 20, 30, 40, 50, 60], 4, comuneName);
+    } catch { /* nowcast opzionale */ }
+  }
+
+  const res = await runNotify({ zone, comune: comuneName, alert, nowcast, minRisk, channels, dryRun, baseUrl });
+
+  console.log('');
+  console.log('--- MESSAGGIO ---');
+  console.log(res.content.text);
+  console.log('');
+
+  const status: string[] = [];
+  if (!res.thresholdHit) {
+    status.push(`Sotto soglia: rischio attuale ${zone.risk} < ${minRisk} → nessuna notifica`);
+  } else if (dryRun) {
+    status.push('Dry-run: messaggio non inviato');
+  }
+  if (res.sent.length > 0) status.push(`Inviato via: ${res.sent.join(', ')}`);
+  for (const s of res.skipped) status.push(`Skipped: ${s}`);
+  for (const e of res.errors) status.push(`ERRORE ${e}`);
+  for (const s of status) console.error(s);
+
+  if (res.errors.length > 0) process.exit(1);
 }
 
 run().catch((err) => {

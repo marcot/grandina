@@ -8,9 +8,9 @@ Sistema di previsione grandine basato sui radar della Protezione Civile (Radar-D
 
 | Componente | Cosa fa | Entrypoint |
 |---|---|---|
-| **CLI** | `hail` (punto/zona), `alert` (comune), `forecast` (nowcast 0-60/120 min) | `dist/cli.js` (`npm start`) |
-| **Libreria** | `hailPredict`, `hailPredictZone`, `nowcastPredict`, `alertForComune` | `dist/index.js` (`import … from 'grandina'`) |
-| **Web** | Server Fastify + API JSON + overlay radar PNG in-process + frontend Leaflet mobile-first | `dist/server.js` (`npm run serve`) |
+| **CLI** | `hail` (punto/zona), `alert` (comune), `forecast` (nowcast 0-240 min), `notify` (Telegram+Email) | `dist/cli.js` (`npm start`) |
+| **Libreria** | `hailPredict`, `hailPredictZone`, `nowcastPredict`, `alertForComune`, `detectStorms`, `runNotify`, `sampleFrameAt` | `dist/index.js` (`import … from 'grandina'`) |
+| **Web** | Server Fastify + API JSON + overlay radar PNG in-process + celle convettive + frontend Leaflet mobile-first | `dist/server.js` (`npm run serve`) |
 
 Il runtime è un solo container `node:24-alpine` (Dockerfile 2 stage, porta 3000). Nessun Python a runtime, nessun CDN: Leaflet servito localmente da `node_modules`.
 
@@ -25,18 +25,22 @@ Il runtime è un solo container `node:24-alpine` (Dockerfile 2 stage, porta 3000
 | `c1d9d1f` fix: package.json in runtime image | 2026-09-02 | Crash a boot in prod (`package.json` mancante nel layer runtime) → copia nell'immagine |
 | `6158077` docs: web server endpoints | 2026-09-03 | Sezione "Web server" nel README |
 | `795327e` feat: GPS + opacità overlay | 2026-09-03 | Geolocalizzazione (auto al load + bottone, marker pulsante); overlay con alpha proporzionale all'intensità; README aggiornato |
+| `—` (in corso) | 2026-09-03 | Descrizione in italiano, celle convettive (layer mappa), notifiche Telegram+Email, timeline 4h, deep linking |
 
 ## Architettura
 
 ### Struttura del codice
 
-```
+```text
 src/
   predictor.ts    # motore: hailPredict/Zone, nowcastPredict (tracker celle), cache frame TTL
   radar-api.ts    # Radar-DPC (findLastProductByType/downloadProduct), AllertaMeteo, Nominatim
   hail-metrics.ts # soglie scientifiche (POH 0.6/0.8, VIL 20/40/50, ETM 10/12 km, VMI 45/50)
+  describe.ts     # generazione descrizioni in italiano (hail, nowcast, horizon labels)
+  storms.ts       # rilevamento celle convettive (VIL ≥ 20 → flood fill → convex hull → RDP → poligoni lat/lon)
+  notify.ts       # notifiche Telegram + Email con deep-link (buildNotification, runNotify)
   types.ts        # tipi pubblici (HailPrediction, HailZonePrediction, HailNowcast, …)
-  cli.ts          # comando hail/alert/forecast
+  cli.ts          # comandi hail/alert/forecast/notify
   format.ts       # output CLI (JSON/testo)
   index.ts        # export libreria
   server.ts       # Fastify: statici + /api/*
@@ -63,12 +67,13 @@ scripts/gen-colormaps.py        # solo dev: rigenera colormaps.json
 | Endpoint | Descrizione |
 |---|---|
 | `GET /health` | Stato + versione (health check Coolify) |
-| `GET /api/meta` | Geografia radar + config display (soglie, colormap) |
+| `GET /api/meta` | Geografia radar + config display (soglie, colormap) + **icone/label rischi** (`risk: { icons, labels }`) |
 | `GET /api/products` | Timestamp ultimi prodotti |
 | `GET /api/radar/:type` | Overlay PNG dell'ultimo prodotto (`Cache-Control: max-age=300`) |
-| `GET /api/zone?lat&lon&radius` | Previsione zona circolare (raggio 1-200 km) |
-| `GET /api/hail?lat&lon` | Previsione punto singolo |
-| `GET /api/nowcast?lat&lon&radius&hours` | Nowcast 0-60/120 min (6 orizzonti) |
+| `GET /api/zone?lat&lon&radius&comune` | Previsione zona (raggio 1-200 km, `comune` opzionale per descrizione) |
+| `GET /api/hail?lat&lon&comune` | Previsione punto singolo |
+| `GET /api/nowcast?lat&lon&radius&hours&comune` | Nowcast 0-240 min (hours: 1, 2, 3, 4; radius def. 50; `comune` opzionale) |
+| `GET /api/storms` | Celle convettive VIL ≥ 20 → poligoni lat/lon, VIL, POH, ETM al centroide (cache 5 min) |
 | `GET /api/alert?comune` | AllertaMeteo (cache 60 s) |
 | `GET /api/geocode?q` | Comune → lat/lon |
 | `GET /api/geocode/reverse?lat&lon` | Lat/lon → comune (Nominatim, `accept-language=it`) |
@@ -83,6 +88,11 @@ Mappa Leaflet Italia + OSM, chip prodotti POH/VIL/ETM/VMI con legenda a soglie, 
 - tap su mappa → pannello a foglia (bottom sheet, mobile-first);
 - polling prodotti ogni 60 s con indicatore di freschezza;
 - GPS opzionale: senza autorizzazione tutto funziona come prima (mappa sull'Italia + ricerca).
+- **Timeline nowcast 4h**: barra orizzontale con 24 segmenti icona (uno per ogni fascia 10 min); tap → dettaglio (VIL, orario, rischio); frecce di direzione + spostamento celle.
+- **Celle convettive (⛈ Celle)**: layer mappa indipendente dal prodotto; toggle chip; poligoni VIL ≥ 20 (flood fill → convex hull → RDP semplificato); colore per livello (giallo/arancione/rosso); tooltip al mouse.
+- **Deep linking**: `/?lat=&lon=&radius=` → mappa centra automaticamente e attiva il pannello (necessario per notifiche Telegram/Email che rimandano a coordinate specifiche).
+- **Descrizioni in italiano**: ogni previsione zone/nowcast include un campo `description`; il pannello web lo mostra in un box con bordi arrotondati sotto il badge del rischio.
+- **Icone di rischio**: emoji codificate in `RISK_ICONS` (☀️/🌦️/⛈️/🌩️/🧊); mostrate nel badge, nella timeline, e nelle notifiche (Telegram HTML + email).
 
 ## Deploy
 

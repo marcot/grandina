@@ -12,8 +12,10 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 
 import { alertForComune, hailPredict, hailPredictZone, loadRadarFrame, nowcastPredict } from './predictor.js';
+import { detectStorms } from './storms.js';
 import { getLatestProduct, geocodeComune } from './radar-api.js';
 import { PRODUCT_DISPLAY, type ProductType } from './web/product-config.js';
+import { RISK_ICONS, RISK_SHORT } from './describe.js';
 import { overlayPngForFrame } from './web/overlay.js';
 import { radarFrameBounds } from './web/projection.js';
 import type { HailProductType, WeatherAlert } from './types.js';
@@ -64,6 +66,10 @@ app.get('/health', async () => ({
 app.get('/api/meta', async () => ({
   radarBounds: RADAR_BOUNDS,
   source: 'Radar-DPC Protezione Civile Italia',
+  risk: {
+    icons: RISK_ICONS,
+    labels: RISK_SHORT,
+  },
   products: Object.fromEntries(
     PRODUCT_TYPES.map((t) => {
       const c = PRODUCT_DISPLAY[t];
@@ -118,14 +124,16 @@ app.get('/api/zone', async (req, reply) => {
   if (!ll) return reply.code(400).send({ error: 'lat e lon sono richiesti (lat in [-90,90], lon in [-180,180])' });
   const radius = parseFloatParam(q.radius, 'radius', 1, 200, 10);
   if (radius === null) return reply.code(400).send({ error: 'radius deve essere tra 1 e 200 km' });
-  return hailPredictZone(ll.lat, ll.lon, radius, 1);
+  const comune = typeof q.comune === 'string' && q.comune.trim() ? q.comune.trim() : null;
+  return hailPredictZone(ll.lat, ll.lon, radius, 1, comune);
 });
 
 app.get('/api/hail', async (req, reply) => {
   const q = req.query as Record<string, unknown>;
   const ll = latLonOr400(q);
   if (!ll) return reply.code(400).send({ error: 'lat e lon sono richiesti (lat in [-90,90], lon in [-180,180])' });
-  return hailPredict(ll.lat, ll.lon);
+  const comune = typeof q.comune === 'string' && q.comune.trim() ? q.comune.trim() : null;
+  return hailPredict(ll.lat, ll.lon, comune);
 });
 
 app.get('/api/nowcast', async (req, reply) => {
@@ -135,12 +143,21 @@ app.get('/api/nowcast', async (req, reply) => {
   const radius = parseFloatParam(q.radius, 'radius', 1, 200, 50);
   if (radius === null) return reply.code(400).send({ error: 'radius deve essere tra 1 e 200 km' });
   const hoursRaw = q.hours === undefined ? 1 : Number(q.hours);
-  const hours = hoursRaw === 1 || hoursRaw === 2 ? hoursRaw : null;
-  if (hours === null) return reply.code(400).send({ error: 'hours deve essere 1 o 2' });
-  const horizons = hours === 1
-    ? [10, 20, 30, 40, 50, 60]
-    : Array.from({ length: 12 }, (_, i) => (i + 1) * 10);
-  return nowcastPredict(ll.lat, ll.lon, radius, horizons, 4);
+  const hours = hoursRaw === 1 || hoursRaw === 2 || hoursRaw === 3 || hoursRaw === 4 ? hoursRaw : null;
+  if (hours === null) return reply.code(400).send({ error: 'hours deve essere 1, 2, 3 o 4' });
+  const horizons = Array.from({ length: hours * 6 }, (_, i) => (i + 1) * 10);
+  const comune = typeof q.comune === 'string' && q.comune.trim() ? q.comune.trim() : null;
+  return nowcastPredict(ll.lat, ll.lon, radius, horizons, 4, comune);
+});
+
+// Celle convettive (nubi cumuliformi) sul frame VIL più recente:
+// poligoni lat/lon ordinati per intensità, per il layer "Celle" della mappa.
+app.get('/api/storms', async (_req, reply) => {
+  const snap = await detectStorms();
+  if (!snap) {
+    return reply.code(502).send({ error: 'Frame VIL non disponibile in questo momento' });
+  }
+  return reply.header('Cache-Control', 'public, max-age=300').send(snap);
 });
 
 // AllertaMeteo is third-party and rate-sensitive: cache per comune for 60 s.

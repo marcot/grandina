@@ -27,6 +27,7 @@ export function riskLabel(risk: string, confidence: number): string {
 export function formatHailText(p: {
   risk: string;
   confidence: number;
+  description?: string;
   poH: number;
   vil: number;
   etm: number | null;
@@ -50,6 +51,10 @@ export function formatHailText(p: {
   lines.push(`Punto: (${p.centerLat.toFixed(4)}, ${p.centerLon.toFixed(4)})  Raggio: ${p.radiusKm} km  Campioni: ${p.samples}`);
   lines.push('');
   lines.push(`RISCHIO: ${riskLabel(p.risk, p.confidence)}`);
+  if (p.description) {
+    lines.push('');
+    lines.push(`DESCRIZIONE: ${p.description}`);
+  }
   lines.push('');
   lines.push('--- Metrici radar (punto centrale) ---');
   lines.push(`  POH (prob. grandine): ${p.poH.toFixed(3)}`);

@@ -17,6 +17,16 @@ const RISK_COLORS = {
   high: '#f43f5e',
   extreme: '#c026d3',
 };
+// Fallback: il server le serve in /api/meta (meta.risk.icons/labels)
+const RISK_ICONS = {
+  none: '☀️',
+  low: '🌦️',
+  medium: '⛈️',
+  high: '🌩️',
+  extreme: '🧊',
+};
+const STORM_COLORS = { convective: '#fde047', strong: '#fb923c', severe: '#f43f5e' };
+const STORM_LEGEND = { convective: 'VIL ≥ 20', strong: 'VIL ≥ 40', severe: 'VIL ≥ 50' };
 const PROD_SHORT = {
   POH: ['POH', 'prob. grandine'],
   VIL: ['VIL', 'acqua in quota'],
@@ -51,7 +61,14 @@ const state = {
   marker: null,
   seq: 0,
   lastPoint: null,
+  stormsOn: false,
+  stormLayer: null,
+  stormsTs: null,
 };
+
+function riskIcon(risk) {
+  return (state.meta && state.meta.risk && state.meta.risk.icons && state.meta.risk.icons[risk]) || RISK_ICONS[risk];
+}
 
 /* ---------- tiny helpers ---------- */
 
@@ -107,6 +124,9 @@ async function refreshProducts(first) {
   } else if (first) {
     loadOverlay(state.active, t);
   }
+  // Le celle convettive seguono il timestamp VIL (indipendentemente dal prodotto attivo)
+  const vt = state.products.VIL && state.products.VIL.time;
+  if (vt && state.stormsOn && vt !== state.stormsTs) loadStorms();
 }
 
 function loadOverlay(type, ts) {
@@ -157,6 +177,60 @@ function buildControls() {
     });
     chipsEl.appendChild(btn);
   }
+  // Toggle celle convettive (layer indipendente dal prodotto attivo)
+  const stormsBtn = document.createElement('button');
+  stormsBtn.type = 'button';
+  stormsBtn.className = 'chip storms' + (state.stormsOn ? ' active' : '');
+  stormsBtn.id = 'stormsChip';
+  stormsBtn.innerHTML = '⛈ Celle<small>convettive</small>';
+  stormsBtn.addEventListener('click', toggleStorms);
+  chipsEl.appendChild(stormsBtn);
+  renderLegend(state.active);
+}
+
+/* ---------- celle convettive (layer mappa) ---------- */
+
+async function loadStorms() {
+  if (!state.stormsOn) return;
+  try {
+    const snap = await api('/api/storms');
+    state.stormsTs = snap.timestamp;
+    if (state.stormLayer) map.removeLayer(state.stormLayer);
+    const layer = L.layerGroup();
+    for (const c of snap.cells) {
+      const color = STORM_COLORS[c.level] || STORM_COLORS.convective;
+      const poly = L.polygon(c.polygon, {
+        color,
+        weight: 1.5,
+        opacity: 0.9,
+        fillColor: color,
+        fillOpacity: 0.3,
+      });
+      const bits = [
+        `VIL ${c.maxVil} kg/m²`,
+        c.maxPoh != null ? `POH ${Math.round(c.maxPoh * 100)}%` : null,
+        c.etm != null ? `eco ${c.etm} km` : null,
+        `${c.areaKm2} km²`,
+      ].filter(Boolean).join(' · ');
+      poly.bindTooltip(bits, { sticky: true, direction: 'top' });
+      poly.addTo(layer);
+    }
+    layer.addTo(map);
+    state.stormLayer = layer;
+  } catch { /* prodotto temporaneamente non disponibile */ }
+}
+
+function toggleStorms() {
+  state.stormsOn = !state.stormsOn;
+  const btn = $('stormsChip');
+  if (btn) btn.classList.toggle('active', state.stormsOn);
+  if (state.stormsOn) {
+    loadStorms();
+  } else if (state.stormLayer) {
+    map.removeLayer(state.stormLayer);
+    state.stormLayer = null;
+    state.stormsTs = null;
+  }
   renderLegend(state.active);
 }
 
@@ -166,6 +240,10 @@ function renderLegend(type) {
   const cfg = meta.products[type];
   legendEl.classList.add('show');
   const pct = (v) => Math.max(0, Math.min(1, (v - cfg.vmin) / (cfg.vmax - cfg.vmin)));
+  const stormsLegend = state.stormsOn
+    ? `<div class="storms-legend">${Object.keys(STORM_COLORS).map((k) =>
+        `<span><i style="background:${STORM_COLORS[k]}"></i>${STORM_LEGEND[k]}</span>`).join('')}</div>`
+    : '';
   legendEl.innerHTML = `
     <div class="legend-bar" style="background:${gradientCss(cfg.stops)}"></div>
     <div class="legend-scale">
@@ -173,7 +251,7 @@ function renderLegend(type) {
       <span style="left:${(pct(cfg.high) * 100).toFixed(0)}%">${formatMetric(cfg.high, type)}</span>
       <span style="left:${(pct(cfg.extreme) * 100).toFixed(0)}%">${formatMetric(cfg.extreme, type)}</span>
       <span class="edge-right">${formatMetric(cfg.vmax, type)}</span>
-    </div>`;
+    </div>${stormsLegend}`;
 }
 
 function formatMetric(v, type) {
@@ -247,54 +325,77 @@ function renderZone(z, comune) {
     ${metricCard('ETM', 'ETM', st.etm ? st.etm.max : null, cfg('ETM'))}
     ${metricCard('VMI', 'VMI', st.vmi ? st.vmi.max : null, cfg('VMI'))}`;
   const warnings = (z.warnings || []).map(translateWarning);
+  const icon = riskIcon(risk);
   panelBody.innerHTML = `
     <div class="loc">
       <h2>${esc(loc)}</h2>
       <div class="coord">${sub}</div>
     </div>
     <div class="riskrow">
-      <span class="badge" style="color:#0b1220;background:${RISK_COLORS[risk]}">${RISK_LABELS[risk]}</span>
+      <span class="badge" style="color:#0b1220;background:${RISK_COLORS[risk]}">${icon} ${RISK_LABELS[risk]}</span>
       <span class="conf">confidenza ${Math.round((z.confidence || 0) * 100)}%</span>
     </div>
+    ${z.description ? `<p class="desc">${esc(z.description)}</p>` : ''}
     <div class="metrics">${cards}</div>
     <div class="tsline">${when}</div>
     ${warnings.length ? `<ul class="warnlist">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-    <button id="nowcastBtn" class="btn">Previsione 0–60 min</button>
+    <div id="nowcastSlot"></div>
+    <button id="nowcastBtn" class="btn">🔄 Aggiorna previsione</button>
     <div id="alertSlot"></div>
     <footer class="src">Fonte dati: radar nazionale DPC · allerta meteo AllertaMeteo. Previsione sperimentale: non sostituisce i bollettini ufficiali.</footer>`;
-  $('nowcastBtn').addEventListener('click', async () => {
-    const btn = $('nowcastBtn');
-    btn.disabled = true;
-    btn.textContent = 'Calcolo nowcasting…';
-    try {
-      const nc = await api(`/api/nowcast?lat=${z.centerLat}&lon=${z.centerLon}&radius=${z.radiusKm}&hours=1`);
-      renderNowcast(nc);
-    } catch (e) {
-      panelBody.insertAdjacentHTML('beforeend', `<div class="panel-error">${esc(e.message)}</div>`);
-    } finally {
-      btn.remove();
-    }
-  });
+  $('nowcastBtn').addEventListener('click', () => loadNowcast(z, comune));
+  loadNowcast(z, comune); // auto al caricamento pannello
   if (comune) fetchAlert(comune, z);
 }
 
-function renderNowcast(nc) {
-  const d = nc.displacement || {};
-  const dirTxt = d.degrees !== undefined && d.degrees !== null
-    ? `${directionLabel(d.degrees)} (${Math.round(d.degrees)}°)`
-    : '—';
-  const chips = (nc.forecasts || []).map((f) => `
-    <div class="nc-chip">
-      <span class="t">${f.minutesFromNow} min</span>
-      <span class="lvl" style="color:${RISK_COLORS[f.risk]}">${RISK_LABELS[f.risk].replace(/^Rischio /, '')}</span>
-    </div>`).join('');
-  panelBody.insertAdjacentHTML('beforeend', `
+async function loadNowcast(z, comune) {
+  const slot = $('nowcastSlot');
+  if (!slot) return;
+  const btn = $('nowcastBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Caricamento…'; }
+  try {
+    const nc = await api(`/api/nowcast?lat=${z.centerLat}&lon=${z.centerLon}&radius=${z.radiusKm}&hours=4` + (comune ? `&comune=${encodeURIComponent(comune)}` : ''));
+    renderNowcast(slot, nc);
+  } catch (e) {
+    slot.insertAdjacentHTML('beforeend', `<div class="panel-error">${esc(e.message)}</div>`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Aggiorna previsione'; }
+  }
+}
+
+function renderNowcast(slot, nc) {
+  const fs = nc.forecasts || [];
+  if (!fs.length) return;
+  const totalMin = fs[fs.length - 1].minutesFromNow;
+  const hours = Math.round(totalMin / 60);
+  const segs = fs.map((f, i) => {
+    const icon = riskIcon(f.risk);
+    return `<button type="button" class="nc-seg" data-i="${i}" style="--seg:${RISK_COLORS[f.risk]}" title="${f.minutesFromNow} min · ${esc(f.label || RISK_LABELS[f.risk])}"><span class="ic">${icon}</span></button>`;
+  }).join('');
+  const ticks = [];
+  for (let h = 0; h <= hours; h++) ticks.push(`<span class="tick">${h === 0 ? 'ora' : '+' + h + 'h'}</span>`);
+  slot.innerHTML = `
     <div class="nowcast-area show">
-      <div class="nowcast-head">Previsione 0–60 min</div>
-      <div class="nc-chips">${chips || '<span class="panel-error">nessuna previsione</span>'}</div>
-      <div class="nc-note">Spostamento celle: ${d.kmPer30min ? d.kmPer30min.toFixed(1) + ' km/30min' : 'n.d.'} verso ${dirTxt} · confidenza ${Math.round((d.confidence || 0) * 100)}%</div>
-      ${(nc.warnings || []).map((w) => `<ul class="warnlist"><li>${esc(translateWarning(w))}</li></ul>`).join('')}
-    </div>`);
+      <div class="nowcast-head">Prossime ${hours} ore</div>
+      ${nc.description ? `<p class="desc nc-desc">${esc(nc.description)}</p>` : ''}
+      <div class="nc-strip">${segs}</div>
+      <div class="nc-ticks">${ticks.join('')}</div>
+      <div class="nc-detail" id="ncDetail">Tocca una fascia per il dettaglio.</div>
+      ${nc.displacement && nc.displacement.kmPer30min ? (() => {
+        const d = nc.displacement;
+        const dir = d.degrees != null ? `${directionLabel(d.degrees)} (${Math.round(d.degrees)}°)` : '—';
+        return `<div class="nc-note">Spostamento celle: ${d.kmPer30min.toFixed(1)} km/30min verso ${dir} · confidenza ${Math.round((d.confidence || 0) * 100)}%</div>`;
+      })() : ''}
+    </div>`;
+  slot.querySelectorAll('.nc-seg').forEach((el) => {
+    el.addEventListener('click', () => {
+      const f = fs[Number(el.dataset.i)];
+      const t = fmtClock(f.forecastTime);
+      slot.querySelectorAll('.nc-seg').forEach((s) => s.classList.remove('sel'));
+      el.classList.add('sel');
+      $('ncDetail').innerHTML = `<b>${t}</b> (${f.minutesFromNow}′) · <span style="color:${RISK_COLORS[f.risk]}">${RISK_LABELS[f.risk]}</span> · ${esc(f.label || '')} · VIL ${f.vil >= 10 ? Math.round(f.vil) : f.vil.toFixed(1)} kg/m²`;
+    });
+  });
 }
 
 async function fetchAlert(comune, z) {
@@ -339,7 +440,7 @@ function renderAlert(slot, alert) {
 
 /* ---------- queries ---------- */
 
-async function pickPoint(lat, lon) {
+async function pickPoint(lat, lon, radiusKm = 10) {
   state.lastPoint = { lat, lon };
   if (state.marker) map.removeLayer(state.marker);
   const icon = L.divIcon({ className: '', html: '<div class="map-marker"><span></span></div>', iconSize: [16, 16], iconAnchor: [8, 16] });
@@ -348,7 +449,7 @@ async function pickPoint(lat, lon) {
   let comune = null;
   const mySeq = ++state.seq;
   const [zoneRes, revRes] = await Promise.allSettled([
-    api(`/api/zone?lat=${lat}&lon=${lon}&radius=10`),
+    api(`/api/zone?lat=${lat}&lon=${lon}&radius=${radiusKm}`),
     api(`/api/geocode/reverse?lat=${lat}&lon=${lon}`),
   ]);
   if (mySeq !== state.seq) return;
@@ -455,7 +556,17 @@ async function init() {
   setStale(Date.now());
   loadOverlay(state.active, state.products[state.active] ? state.products[state.active].time : null);
   setInterval(refreshProducts, 60000);
-  locateUser(false); // chiedi la posizione (prompt solo se non già autorizzata)
+  // Deep link da notifiche: /?lat=..&lon=..&radius=..
+  const params = new URLSearchParams(location.search);
+  const dLat = parseFloat(params.get('lat'));
+  const dLon = parseFloat(params.get('lon'));
+  const dRad = parseFloat(params.get('radius'));
+  if (Number.isFinite(dLat) && Number.isFinite(dLon) && Math.abs(dLat) <= 90 && Math.abs(dLon) <= 180) {
+    map.setView([dLat, dLon], 10, { animate: false });
+    pickPoint(dLat, dLon, Number.isFinite(dRad) && dRad >= 1 ? dRad : 10);
+  } else {
+    locateUser(false); // chiedi la posizione (prompt solo se non già autorizzata)
+  }
 }
 
 init();

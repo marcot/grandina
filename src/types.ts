@@ -39,6 +39,7 @@ export interface HailPrediction {
   nearestTimestamp: number; // epoch ms of the latest radar product used
   warningLevel: string | null; // allerta colore (green/yellow/orange)
   warnings: string[]; // contextual warnings (limited coverage, stale data, etc.)
+  description: string; // short Italian-language summary of the situation
 }
 
 /** Aggregate hail prediction over a radius around a center point */
@@ -130,6 +131,7 @@ export interface HailForecast {
   confidence: number; // degrades with time
   displacementKm: number; // estimated displacement from origin
   displacementDirection: string; // cardinal direction of cell movement
+  label: string; // short Italian label, e.g. "moderato · POH 32%"
 }
 
 /** Full nowcasting result for a location */
@@ -147,6 +149,7 @@ export interface HailNowcast {
   };
   forecasts: HailForecast[]; // predictions for each horizon
   warnings: string[];
+  description: string; // short Italian-language summary of the evolution
 }
 
 // ---- Radar product constants ----

@@ -21,7 +21,33 @@ export {
   hailPredictZone,
   alertForComune,
   nowcastPredict,
+  sampleFrameAt,
 } from './predictor.js';
+
+export { detectStorms } from './storms.js';
+export type { StormCell, StormLevel, StormSnapshot } from './storms.js';
+
+export {
+  runNotify,
+  buildNotification,
+  sendTelegram,
+  sendEmail,
+  webAppLink,
+  telegramConfigFromEnv,
+  smtpConfigFromEnv,
+} from './notify.js';
+export type { NotificationContent, NotifyOptions, NotifyResult, SmtpConfig, TelegramConfig } from './notify.js';
+
+export {
+  RISK_ICONS,
+  RISK_SHORT,
+  RISK_LONG,
+  RISK_ORDER,
+  describeHail,
+  describeNowcast,
+  horizonLabel,
+} from './describe.js';
+export type { DescribeInput } from './describe.js';
 
 export {
   pohRisk,

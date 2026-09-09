@@ -32,6 +32,7 @@ import {
   ETM_HAIL_THRESHOLD,
   VIL_UPDRAFT_THRESHOLD,
 } from './hail-metrics.js';
+import { describeHail, describeNowcast, horizonLabel } from './describe.js';
 
 // ---- Radar frame loading & in-memory sampling ----
 //
@@ -137,6 +138,11 @@ function sampleRadarValue(frame: RadarFrame | null, lat: number, lon: number): n
   return isFinite(val) && val > -9000 ? val : null;
 }
 
+/** Public sampler: metric value at a lat/lon from an in-memory frame. */
+export function sampleFrameAt(frame: RadarFrame | null, lat: number, lon: number): number | null {
+  return sampleRadarValue(frame, lat, lon);
+}
+
 /** Build a HailPrediction from preloaded frames at a single lat/lon. */
 function buildPrediction(
   poh: RadarFrame | null, vil: RadarFrame | null, etm: RadarFrame | null,
@@ -171,6 +177,7 @@ function buildPrediction(
     nearestTimestamp,
     warningLevel: null,
     warnings,
+    description: '', // filled by the caller (hailPredict / hailPredictZone)
   };
 }
 
@@ -193,12 +200,17 @@ async function getProductLatest(type: string): Promise<LastProduct | null> {
 export async function hailPredict(
   lat: number,
   lon: number,
+  comune?: string | null,
 ): Promise<HailPrediction> {
   const frames = await loadAllFrames();
   if (!frames.poh && !frames.vil && !frames.etm && !frames.hrd && !frames.vmi) {
-    return createEmptyPrediction(lat, lon);
+    const empty = createEmptyPrediction(lat, lon);
+    empty.description = describeHail(empty, { comune });
+    return empty;
   }
-  return buildPrediction(frames.poh, frames.vil, frames.etm, frames.hrd, frames.vmi, lat, lon, frames.nearestTimestamp);
+  const pred = buildPrediction(frames.poh, frames.vil, frames.etm, frames.hrd, frames.vmi, lat, lon, frames.nearestTimestamp);
+  pred.description = describeHail(pred, { comune });
+  return pred;
 }
 
 /**
@@ -210,12 +222,14 @@ export async function hailPredictZone(
   centerLon: number,
   radiusKm: number,
   resolutionKm = 1, // 1 km grid — matches radar pixel resolution
+  comune?: string | null,
 ): Promise<HailZonePrediction> {
   // Load all products once (5 downloads total, in parallel)
   const frames = await loadAllFrames();
   const empty = !frames.poh && !frames.vil && !frames.etm && !frames.hrd && !frames.vmi;
   if (empty) {
     const fallback = createEmptyPrediction(centerLat, centerLon);
+    fallback.description = describeHail(fallback, { comune });
     return {
       ...fallback,
       centerLat,
@@ -265,6 +279,10 @@ export async function hailPredictZone(
     radiusKm,
     samples: samples.length,
     stats,
+    description: describeHail(
+      { risk: worstRisk.risk, poH: worstRisk.poH, vil: worstRisk.vil, etm: worstRisk.etm, vmi: worstRisk.vmi, warnings: worstRisk.warnings, nearestTimestamp: worstRisk.nearestTimestamp },
+      { comune, stats },
+    ),
   };
 }
 
@@ -280,6 +298,7 @@ function createEmptyPrediction(lat: number, lon: number): HailPrediction {
     nearestTimestamp: 0,
     warningLevel: null,
     warnings: ['No radar data available for this location'],
+    description: '',
   };
 }
 
@@ -601,12 +620,13 @@ export async function nowcastPredict(
   radiusKm: number = 50,
   horizons: number[] = [10, 20, 30, 45, 60],
   maxFrames: number = 4,
+  comune?: string | null,
 ): Promise<HailNowcast> {
   const warnings: string[] = [];
   const now = Date.now();
   
   // 1. Get current radar metrics at center point
-  const basePrediction = await hailPredict(centerLat, centerLon);
+  const basePrediction = await hailPredict(centerLat, centerLon, comune);
   
   // Short-circuit only when radar is genuinely unavailable (all products failed
   // to load). A quiet center point (no storm) is NOT a failure — nowcasting
@@ -624,13 +644,15 @@ export async function nowcastPredict(
       forecasts: horizons.map(h => ({
         forecastTime: now + h * 60 * 1000,
         minutesFromNow: h,
-        risk: 'none',
+        risk: 'none' as const,
         poH: 0, vil: 0, etm: null, vmi: null,
         confidence: 0,
         displacementKm: 0,
         displacementDirection: 'N/A',
+        label: 'nessuno',
       })),
       warnings,
+      description: 'Nessun dato radar disponibile per la previsione a breve.',
     };
   }
   
@@ -659,8 +681,10 @@ export async function nowcastPredict(
         confidence: basePrediction.confidence * 0.8,
         displacementKm: 0,
         displacementDirection: 'N/A',
+        label: horizonLabel({ risk: basePrediction.risk, poH: basePrediction.poH, vil: basePrediction.vil }),
       })),
       warnings,
+      description: basePrediction.description + ' Tracciamento celle non disponibile: rischio stimato costante per l’orizzonte previsto.',
     };
   }
   
@@ -685,8 +709,10 @@ export async function nowcastPredict(
         confidence: basePrediction.confidence * 0.7,
         displacementKm: 0,
         displacementDirection: 'N/A',
+        label: horizonLabel({ risk: basePrediction.risk, poH: basePrediction.poH, vil: basePrediction.vil }),
       })),
       warnings,
+      description: basePrediction.description + ' Storia radar insufficiente per il tracciamento: rischio stimato costante per l’orizzonte previsto.',
     };
   }
   
@@ -803,10 +829,11 @@ export async function nowcastPredict(
       confidence: Math.min(confidence, 1),
       displacementKm: speedKmPer30min / 30 * horizonMin,
       displacementDirection: directionLabel(directionDeg),
+      label: horizonLabel({ risk, poH: estPoh, vil: estVil }),
     });
   }
   
-  return {
+  const result: HailNowcast = {
     centerLat,
     centerLon,
     radiusKm,
@@ -820,5 +847,8 @@ export async function nowcastPredict(
     },
     forecasts,
     warnings,
+    description: '',
   };
+  result.description = describeNowcast(result, { comune });
+  return result;
 }
